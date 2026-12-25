@@ -147,8 +147,8 @@ npx wrangler deploy
 | Worker | 地址 |
 |---|---|
 | 主 | https://hg.drnotdq.top |
-| 2 | https://hg-parser-2.13681235735.workers.dev |
-| 3 | https://hg-parser-3.13681235735.workers.dev |
+| 2 | https://<redacted-subdomain-2>.workers.dev |
+| 3 | https://<redacted-subdomain-3>.workers.dev |
 
 `app.js` 里的 `API_ENDPOINTS` 数组维护这份清单，某个端点失败会记冷却时间并自动跳过，
 封面图片用「最近一次成功的端点」拼接，避免全部压在同一个 Worker 上。
