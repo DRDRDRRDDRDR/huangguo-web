@@ -8,7 +8,7 @@
 // 直连后 Worker 只承担封面的 AES 解密，请求量能降一个数量级。
 const SITE = 'https://huangguoai.io';
 // Worker 只做兜底。留一个就够，额度是账号级的。
-const WORKER = 'https://hg.drnotdq.top';
+const WORKER = 'https://huangguo-parser.setanitem777.workers.dev';
 const PAGE_SIZE = 50; // 一页 50 条
 
 // 封面解密参数，与 Worker 里一致
@@ -123,8 +123,42 @@ function shapeResponse(path, raw) {
   if (p === '/' || p === '/categories') return raw;
   const d = raw && raw.data;
   if (!d) return raw;
-  // 详情：包成 list
-  if (/^\/detail\//.test(p)) return { list: [fromItem(d)], total: 1 };
+  // 详情：保留页面需要的详情字段和实际分集。
+  if (/^\/detail\//.test(p)) {
+    const item = fromItem(d);
+    const id = String(d.id || item.vod_id || '');
+    const sourceEpisodes = Array.isArray(d.episodes) ? d.episodes : [];
+    const count = Number(d.episode_count || d.total_episodes || sourceEpisodes.length || 0);
+    const episodes = sourceEpisodes.length
+      ? sourceEpisodes.map((episode, index) => {
+        const ep = String(episode.ep_num != null ? episode.ep_num : episode.ep != null ? episode.ep : index + 1);
+        return {
+          ep,
+          url: episode.url || SITE + '/video/' + id + (ep === '1' ? '/' : '/ep-' + ep + '/'),
+          title: episode.title || '第' + ep + '集',
+          duration: episode.duration || 0
+        };
+      })
+      : Array.from({ length: count }, (_unused, index) => {
+        const ep = String(index + 1);
+        return { ep, url: SITE + '/video/' + id + (ep === '1' ? '/' : '/ep-' + ep + '/'), title: '第' + ep + '集' };
+      });
+
+    return {
+      list: [{
+        ...item,
+        vod_episode_count: count,
+        vod_finished: !!d.is_finished,
+        vod_tags: d.tags || [],
+        vod_year: String(d.created_at || '').slice(0, 4),
+        vod_author: (d.author && d.author.name) || '',
+        vod_hot: (d.counts && d.counts.hot) || d.hot || 0,
+        vod_created: d.created_at || '',
+        episodes
+      }],
+      total: 1
+    };
+  }
   // 分类 / 搜索 / 榜单：items -> list
   if (d.items) {
     const pg = d.pagination || {};
@@ -331,10 +365,11 @@ async function getCategory(tid, sort, page, size) {
 async function getDetail(id) {
   const d = await api('/videos/' + encodeURIComponent(id));
   const it = (d && d.data) || {};
+  const item = (d && d.list && d.list[0]) || fromItem(it);
   const eps = [];
-  const n = Number(it.episode_count || it.total_episodes || 1);
+  const n = Number(item.episode_count || item.total_episodes || 1);
   for (let i = 1; i <= n; i++) eps.push({ ep: String(i), url: SITE + '/video/' + id + '/' });
-  return { item: fromItem(it), episodes: eps, raw: it };
+  return { item, episodes: eps, raw: it };
 }
 
 async function getTopics() {
@@ -486,7 +521,14 @@ async function getPlay(id, ep) {
   if (!r.ok) throw Error('play HTTP ' + r.status);
   const d = await r.json();
   if (!d || !d.url) throw Error('无播放地址');
-  return { url: d.url, proxy: d.proxy || '', hevc: d.hevc || '', source: d.source || 'worker', declaredDuration: d.declaredDuration || 0 };
+  return {
+    url: d.url,
+    proxy: d.proxy || '',
+    preferDirect: d.preferDirect !== false,
+    hevc: d.hevc || '',
+    source: d.source || 'worker',
+    declaredDuration: d.declaredDuration || 0
+  };
 }
 
 // 页面就绪即开始监听新卡片并解封面
