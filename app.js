@@ -8,7 +8,7 @@
 // 直连后 Worker 只承担封面的 AES 解密，请求量能降一个数量级。
 const SITE = 'https://huangguoai.io';
 // Worker 只做兜底。留一个就够，额度是账号级的。
-const WORKER = 'https://hg.drnotdq.top';
+const WORKER = 'https://huangguo-parser.setanitem777.workers.dev';
 const PAGE_SIZE = 50; // 一页 50 条
 
 // 封面解密参数，与 Worker 里一致
@@ -178,10 +178,11 @@ function remarksOf(it) {
 }
 
 function fromItem(it) {
+  const id = it.id ?? it.video_id ?? it.vod_id;
   return {
-    vod_id: String(it.id),
-    vod_name: cleanTitle(it.title),
-    vod_pic: mediaUrl(it.cover || ''),
+    vod_id: id == null ? '' : String(id),
+    vod_name: cleanTitle(it.title || it.vod_name),
+    vod_pic: mediaUrl(it.cover || it.vod_pic || ''),
     vod_remarks: remarksOf(it),
     vod_score: it.score || '',
     vod_desc: it.description || '',
@@ -265,8 +266,14 @@ function bootCoverObserver() {
 
 function bindCards(el) {
   el.querySelectorAll('.card').forEach((c) => {
+    const id = c.dataset.id;
+    if (!id || id === 'undefined' || id === 'null') {
+      c.removeAttribute('data-id');
+      c.setAttribute('aria-disabled', 'true');
+      c.title = '该条目没有有效的剧集 ID';
+      return;
+    }
     c.onclick = () => {
-      const id = c.dataset.id;
       if (/^topic_/.test(id)) location.href = 'topics.html?slug=' + encodeURIComponent(id.replace('topic_', ''));
       else location.href = 'play.html?id=' + encodeURIComponent(id) + '&ep=1';
     };
@@ -480,13 +487,28 @@ function dxPacket(method, path, obj) {
 // 而浏览器跨域 POST 必然带 Origin，所以播放这一步必须走 Worker。
 // 好在只此一步，列表、封面、m3u8、分片全部由浏览器直连。
 async function getPlay(id, ep) {
+  if (id == null || !String(id).trim() || ['undefined', 'null'].includes(String(id).toLowerCase())) {
+    throw Error('播放链接缺少有效剧集 ID');
+  }
   const path = '/play?url=' + encodeURIComponent(SITE + '/video/' + id + '/') + '&ep=' + ep;
   const sig = await signHeaders('/api' + path);
   const r = await fetch(WORKER + '/api' + path, { headers: Object.assign({ 'Accept': 'application/json, text/plain, */*' }, sig) });
   if (!r.ok) throw Error('play HTTP ' + r.status);
   const d = await r.json();
-  if (!d || !d.url) throw Error('无播放地址');
-  return { url: d.url, proxy: d.proxy || '', hevc: d.hevc || '', source: d.source || 'worker', declaredDuration: d.declaredDuration || 0 };
+  if (!d || !d.url) {
+    const reason = d && (d.error || d.message || d.msg);
+    throw Error(reason || `剧集 ID ${id} 第 ${ep} 集暂无可用播放地址`);
+  }
+  return {
+    url: d.url,
+    proxy: d.proxy || '',
+    hevc: d.hevc || '',
+    source: d.source || 'worker',
+    preferDirect: d.preferDirect !== false,
+    declaredDuration: d.declaredDuration || 0,
+    actualDuration: d.workerProbe && d.workerProbe.duration ? d.workerProbe.duration : 0,
+    incomplete: d.incomplete || false
+  };
 }
 
 // 页面就绪即开始监听新卡片并解封面

@@ -44,7 +44,7 @@
 
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
-<script src="app.js?v=20261221c"></script>
+<script src="app.js?v=20261231b"></script>
 <script>
 const SOURCE_DOCS = [
   ["GET", "/api/videos/category/{tid}?page=1&size=50", "\u5206\u7c7b\u5217\u8868\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
@@ -63,7 +63,7 @@ const WORKER_DOCS = [
 ];
 const list = document.getElementById("api-list");
 const SRC = "https://huangguoai.io";
-const WK = "https://hg.drnotdq.top";
+const WK = "https://huangguo-parser.setanitem777.workers.dev";
 function row(prefix, d) {
   const href = prefix + d[1].replace(/\{.*?\}/g, "");
   return `<a class="api-row" href="${esc(href)}" target="_blank" rel="noreferrer"><span class="m">${d[0]}</span><code>${esc(d[1])}</code><span class="d">${esc(d[2])}</span></a>`;

@@ -74,8 +74,11 @@
 
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
-<script src="https://hg.drnotdq.top/hls.js"></script>
-<script src="app.js?v=20261221c"></script>
+<script src="https://huangguo-parser.setanitem777.workers.dev/hls.js"></script>
+<script>
+if(!window.Hls)document.write('<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"><\\/script>');
+</script>
+<script src="app.js?v=20261231b"></script>
 <script>
 const $=s=>document.querySelector(s);
 let hlsPlayer=null;
@@ -89,10 +92,7 @@ function destroyPlayer(){if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlay
 function setPlayerStatus(t,cls){const el=$('#player-status');el.textContent=t||'';el.className='player-status'+(cls?' '+cls:'')}
 function setWarn(html){$('#warn').innerHTML=html||''}
 
-// 播放：**优先直连原始 m3u8**。
-// 原因：CDN 按请求出口 IP 下发不同播放列表 —— 浏览器出口=用户真实 IP，能拿到完整片源；
-// 若走 Cloudflare Worker 代理，出口是数据中心 IP，只会拿到约 54 秒的预览片段。
-// 因此 direct 是首选，fallback（Worker /raw 代理）仅在直连失败时兜底。
+// 默认优先直连；CDN 要求浏览器无法设置的认证头时，按 Worker 返回优先走代理。
 // ===== 自定义播放控制条 =====
 // 不依赖原生 controls：各浏览器把控制栏裁掉或在高 z-index 层下方时，原生控件会消失。
 function fmtTime(s){
@@ -171,20 +171,30 @@ function bindControls(){
   window.__hgPaint = paint;
 }
 
-function playStream(direct, fallback, triedFallback){
+function playStream(direct, fallback, triedFallback, preferDirect){
   const video=$('#video');
   destroyPlayer();
   $('#player-loading').style.display='none';
+  const primary=preferDirect===false&&fallback?fallback:direct;
+  const secondary=primary===direct?fallback:direct;
   if(!window.Hls||!window.Hls.isSupported()){
     if(video.canPlayType('application/vnd.apple.mpegurl')){
-      video.src=direct;setPlayerStatus('原生 HLS 播放');
+      video.addEventListener('error',function(){
+        if(!triedFallback&&secondary){
+          setPlayerStatus('主线路失败，改用备用线路…');
+          playStream(secondary,null,true,true);
+        }else setPlayerStatus('原生 HLS 播放失败','bad');
+      },{once:true});
+      video.src=primary;
+      video.play().catch(()=>{});
+      setPlayerStatus(primary===direct?'原生 HLS 直连':'原生 HLS 代理');
     }else{
       setPlayerStatus('当前浏览器不支持 HLS 播放','bad');
     }
     return;
   }
   hlsPlayer=new window.Hls({lowLatencyMode:false});
-  hlsPlayer.loadSource(direct);
+  hlsPlayer.loadSource(primary);
   hlsPlayer.attachMedia(video);
   // hls 解析出时长后立刻刷新控制条，否则首帧前时间条一直是 00:00
   hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED,function(){
@@ -193,11 +203,10 @@ function playStream(direct, fallback, triedFallback){
   });
   hlsPlayer.on(window.Hls.Events.ERROR,function(_e,data){
     if(!data||!data.fatal)return;
-    // 直连失败（CORS/签名/网络）→ 自动回退到 Worker 代理，只回退一次
-    if(!triedFallback&&fallback&&fallback!==direct){
-      setPlayerStatus('直连失败，改用代理重试…');
+    if(!triedFallback&&secondary&&secondary!==primary){
+      setPlayerStatus('主线路失败，改用备用线路…');
       destroyPlayer();
-      playStream(fallback,null,true);
+      playStream(secondary,null,true,true);
       return;
     }
     setPlayerStatus('播放失败：'+(data.details||'未知错误'),'bad');
@@ -227,7 +236,7 @@ async function loadEpisode(ep,push){
     const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
     if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
     setPlayerStatus(parts.join(' · '));
-    playStream(d.url, d.proxy || null, false);
+    playStream(d.url, d.proxy || null, false, d.preferDirect !== false);
   }catch(e){
     setPlayerStatus('播放地址解析失败，请换一集重试','bad');
     $('#player-loading').textContent='解析失败';
@@ -245,14 +254,22 @@ async function loadRelated(id){
     const d=await api('/category/ai-duanju?page=1&size=6&sort=latest');
     const list=(d.list||[]).filter(x=>String(x.vod_id)!==String(id)).slice(0,6);
     $('#related').innerHTML=list.map(x=>`<article class="card" data-id="${esc(x.vod_id)}"><div class="cover">${x.vod_pic?imgTag(x.vod_pic,x.vod_name):'<span>黄果</span>'}</div><div class="card-body"><h3>${esc(x.vod_name)}</h3><p>${esc(x.vod_remarks||'')}</p></div></article>`).join('');
-    $('#related').querySelectorAll('.card').forEach(c=>c.onclick=()=>{location.href='play.html?id='+encodeURIComponent(c.dataset.id)+'&ep=1'});
+    $('#related').querySelectorAll('.card').forEach(c=>{
+      const relatedId=c.dataset.id;
+      if(!relatedId||relatedId==='undefined'||relatedId==='null'){
+        c.removeAttribute('data-id');
+        c.setAttribute('aria-disabled','true');
+        return;
+      }
+      c.onclick=()=>{location.href='play.html?id='+encodeURIComponent(relatedId)+'&ep=1'};
+    });
   }catch(e){$('#related').innerHTML='<div class="empty">推荐加载失败</div>'}
 }
 
 async function init(){
   const id=qs('id','');
   const ep=qs('ep','1');
-  if(!id){$('#title').textContent='缺少剧集参数';setPlayerStatus('请从首页选择剧集进入','bad');return}
+  if(!id||id==='undefined'||id==='null'){$('#title').textContent='缺少有效剧集参数';setPlayerStatus('请返回列表重新选择剧集','bad');return}
   DATA.id=id;
   try{
     const x=(await api('/detail/'+encodeURIComponent(id))).list?.[0];

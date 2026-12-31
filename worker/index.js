@@ -13,7 +13,7 @@
 // 7. 播放解析优先用官方 /api/videos/{id}/play，并**对比声明时长与实际 m3u8 时长**，
 //    当源站只下发占位/预览片段时以 incomplete 标记返回，供前端如实提示（而非误判为解析失败）。
 
-const SITE = 'https://huangguoai.com';
+const SITE = 'https://huangguoai.io';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36';
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -433,23 +433,41 @@ async function media(url) {
   if (p && t) return new Response(p, { headers: { ...CORS, 'content-type': t, 'cache-control': 'public,max-age=86400' } });
   return fallback();
 }
-async function proxyRaw(url, origin) {
+function rawProxyUrl(url, origin, authKey, authValue) {
+  const rawUrl = new URL(origin + '/raw');
+  rawUrl.searchParams.set('url', url);
+  if (authKey && authValue) {
+    rawUrl.searchParams.set('authKey', authKey);
+    rawUrl.searchParams.set('authValue', authValue);
+  }
+  return rawUrl.href;
+}
+
+async function proxyRaw(url, origin, authKey, authValue) {
   if (!/^https?:\/\//i.test(url || '')) return new Response(null, { status: 400, headers: CORS });
+  const allowedAuthKey = ['x-cdn-auth', 'x-cdn-app'].includes(String(authKey || '').toLowerCase())
+    ? String(authKey).toLowerCase()
+    : '';
+  const headers = { 'User-Agent': UA, 'Referer': SITE + '/' };
+  if (allowedAuthKey && authValue) headers[allowedAuthKey] = authValue;
   let r = null;
   try {
-    r = await fetch(url, { headers: { 'User-Agent': UA, 'Referer': SITE + '/' } });
+    r = await fetch(url, { headers });
   } catch (e) {
     return new Response(null, { status: 502, headers: CORS });
   }
   const ct = r.headers.get('content-type') || '';
   const buf = new Uint8Array(await r.arrayBuffer());
+  if (!r.ok) {
+    return new Response(buf, { status: r.status, headers: { ...CORS, 'content-type': ct || 'application/octet-stream', 'cache-control': 'no-store' } });
+  }
   if (new TextDecoder().decode(buf.slice(0, 7)) === '#EXTM3U') {
     let base = null;
     try { base = new URL(url); } catch (e) { base = null; }
     const rw = (href) => {
       let t = href;
       try { t = new URL(href, base).href; } catch (e) {}
-      return origin + '/raw?url=' + encodeURIComponent(t);
+      return rawProxyUrl(t, origin, allowedAuthKey, authValue);
     };
     const text = new TextDecoder().decode(buf).split('\n').map((line) => {
       const t = line.trim();
@@ -542,12 +560,23 @@ function dxPacket(method,path,obj){
   return {method,path,body:dxB64(bytes),content_type:obj===undefined?'':'application/json',visitor_id:''};
 }
 async function playViaDx(id,ep){
-  const base=SITE;
-  const r=await dxCall('playback',base,dxPacket('POST','/api/videos/'+id+'/episodes/'+ep+'/playback',{}));
-  if(r.status!==200)return null;
-  const d=JSON.parse(r.body).data||{};
-  const st=d.streams||{};
-  return {url:st.main||st.preview||'',hevc:st.hevc||'',cdn:d.cdn||{},duration:0};
+  let lastError='dx playback unavailable';
+  const path='/api/videos/'+id+'/episodes/'+ep+'/playback';
+  for(const base of [...new Set([SITE,'https://huangguoai.com'])]){
+    delete dxSessions.playback;
+    try{
+      const r=await dxCall('playback',base,dxPacket('POST',path,{}));
+      if(r.status!==200){lastError=base+' returned HTTP '+r.status;continue;}
+      const d=JSON.parse(r.body).data||{};
+      const st=d.streams||{};
+      const url=st.main||st.preview||'';
+      if(url)return {url,hevc:st.hevc||'',cdn:d.cdn||{},duration:0};
+      lastError=base+' returned no stream';
+    }catch(e){
+      lastError=base+' failed: '+String((e&&e.message)||e);
+    }
+  }
+  throw new Error(lastError);
 }
 
 async function play(page, ep) {
@@ -605,7 +634,14 @@ async function handle(request) {
   try {
     if (url.pathname === '/hls.js') return hlsLib();
     if (url.pathname === '/media') return media(url.searchParams.get('url'));
-    if (url.pathname === '/raw') return proxyRaw(url.searchParams.get('url'), origin);
+    if (url.pathname === '/raw') {
+      return proxyRaw(
+        url.searchParams.get('url'),
+        origin,
+        url.searchParams.get('authKey'),
+        url.searchParams.get('authValue')
+      );
+    }
     if (url.pathname.indexOf('/api') !== 0) {
       return new Response('Huangguo Parser API', { headers: { ...CORS, 'content-type': 'text/plain;charset=utf-8' } });
     }
@@ -638,6 +674,7 @@ async function handle(request) {
       const rawParam = decodeURIComponent(url.searchParams.get('url') || '');
       const epParam = url.searchParams.get('ep') || '1';
       const idMatch = (String(rawParam).match(/\/video\/(\d+)/) || String(rawParam).match(/^(\d+)$/) || [])[1] || '';
+      let dxError = '';
       if (idMatch) {
         try {
           const dx = await playViaDx(idMatch, epParam);
@@ -654,12 +691,29 @@ async function handle(request) {
                 probe = { duration: Math.round(sec * 10) / 10, segments: (t.match(/#EXTINF/g) || []).length };
               }
             } catch (e) {}
-            return json({ url: dx.url, proxy: origin + '/raw?url=' + encodeURIComponent(dx.url), preferDirect: true, id: idMatch, ep: epParam, hevc: dx.hevc || '', source: 'dx150', declaredDuration: probe ? probe.duration : 0, workerProbe: probe });
+            const authKey = dx.cdn && dx.cdn.authKey;
+            const authValue = dx.cdn && dx.cdn.authValue;
+            const needsAuthProxy = ['x-cdn-auth', 'x-cdn-app'].includes(String(authKey || '').toLowerCase()) && !!authValue;
+            return json({
+              url: dx.url,
+              proxy: rawProxyUrl(dx.url, origin, authKey, authValue),
+              preferDirect: !needsAuthProxy,
+              id: idMatch,
+              ep: epParam,
+              hevc: dx.hevc || '',
+              source: 'dx150',
+              declaredDuration: probe ? probe.duration : 0,
+              workerProbe: probe
+            });
           }
-        } catch (e) {}
+          if (dx && dx.error) dxError = dx.error;
+        } catch (e) {
+          dxError = 'dx playback failed: ' + String((e && e.message) || e);
+          console.error(dxError);
+        }
       }
       const info = await play(rawParam, epParam);
-      return json({ url: info.stream, proxy: info.stream ? origin + '/raw?url=' + encodeURIComponent(info.stream) : '', preferDirect: true, id: info.id, ep: info.ep, title: info.title, source: info.source, declaredDuration: info.declared, workerProbe: info.probe });
+      return json({ url: info.stream, proxy: info.stream ? origin + '/raw?url=' + encodeURIComponent(info.stream) : '', preferDirect: true, id: info.id, ep: info.ep, title: info.title, source: info.source, declaredDuration: info.declared, workerProbe: info.probe, error: info.stream ? '' : dxError || 'no stream found in source API or page' });
     }
     if (p === '/recommend') return json(await category('ai-duanju', 'latest', 1, 20));
     return json(await category(p.replace(/^\//, '').replace(/\/$/, '') || 'ai-duanju', sort, page, size));

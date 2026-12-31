@@ -21,7 +21,7 @@
 
 - 首页：https://drdrdrrddrdr.github.io/huangguo-web/
 - 播放页：https://drdrdrrddrdr.github.io/huangguo-web/play.html?id=7460&ep=1
-- Worker API：https://hg.drnotdq.top
+- Worker API：https://huangguo-parser.setanitem777.workers.dev
 
 ## 接口一览
 
@@ -85,9 +85,10 @@ Worker /api/play 返回的 url
   └─ 经 Worker 取  →  54s /  7 片  ❌
 ```
 
-因此播放页的正确做法是 **浏览器直连原始 m3u8**（出口=用户真实 IP），而不是走 Worker 代理。
-`/api/play` 会返回 `preferDirect: true` 与 `url`（原始地址）、`proxy`（兜底地址）；
-前端优先用 `url` 直连，仅在直连失败时才回退 `proxy`。
+通常优先让浏览器直连原始 m3u8（出口=用户真实 IP），只有直连失败才回退 `/raw`。
+但若播放接口要求 CDN 请求头 `x-cdn-auth` 或 `x-cdn-app`，浏览器原生 `<video>` 无法附加该请求头；
+此时 `/api/play` 会返回 `preferDirect: false`，播放页改走 `/raw`，Worker 会把允许的 CDN 请求头转发给播放列表、密钥和分片请求。
+Worker 也会把这些认证参数带到 m3u8 重写后的子资源地址。不要移除这一兜底逻辑，否则部分片源会报 `native-error`。
 
 `workerProbe` 字段是 **Cloudflare 出口的观测值**，只用于诊断，
 **绝不能**用来判定用户能否完整播放。
@@ -146,7 +147,7 @@ npx wrangler deploy
 
 | Worker | 地址 |
 |---|---|
-| 主 | https://hg.drnotdq.top |
+| 主 | https://huangguo-parser.setanitem777.workers.dev |
 | 2 | https://<redacted-subdomain-2>.workers.dev |
 | 3 | https://<redacted-subdomain-3>.workers.dev |
 
