@@ -366,9 +366,21 @@ async function getDetail(id) {
   const d = await api('/videos/' + encodeURIComponent(id));
   const it = (d && d.data) || {};
   const item = (d && d.list && d.list[0]) || fromItem(it);
-  const eps = [];
-  const n = Number(item.episode_count || item.total_episodes || 1);
-  for (let i = 1; i <= n; i++) eps.push({ ep: String(i), url: SITE + '/video/' + id + '/' });
+  const eps = Array.isArray(item.episodes) && item.episodes.length
+    ? item.episodes.map((episode, index) => ({
+      ep: String(episode.ep != null ? episode.ep : index + 1),
+      url: episode.url || (episode.ep ? SITE + '/video/' + id + '/ep-' + episode.ep + '/' : SITE + '/video/' + id + '/'),
+      title: episode.title || '第' + (episode.ep != null ? episode.ep : index + 1) + '集',
+      duration: episode.duration || 0
+    }))
+    : Array.from(
+      { length: Number(item.episode_count || item.total_episodes || item.vod_episode_count || 1) },
+      (_unused, index) => ({
+        ep: String(index + 1),
+        url: SITE + '/video/' + id + '/',
+        title: '第' + (index + 1) + '集'
+      })
+    );
   return { item, episodes: eps, raw: it };
 }
 
