@@ -140,6 +140,22 @@ npx wrangler deploy
 **播放地址的正确取法**：`POST /api/videos/{id}/episodes/{ep}/playback`，解密后得到
 `data.streams.main`，实测第 1 集 240 秒 / 42 分片，带 `via_m=dx150` 签名。
 
+### 播放握手 403 与备用入口回退
+
+源站的 Cloudflare WAF 会按出口 IP 封禁 `/api/playback/request`：Cloudflare Worker 的数据中心出口
+请求 `huangguoai.io` 的握手直接返回 403 封禁页（同出口访问 `/api/videos/{id}` 详情接口正常），
+自建 Worker 表现就是「健康检查正常、播放时握手 403」。
+
+Worker 的 `playViaDx` 现在按顺序轮换入口，某个入口握手/调用失败就换下一个：
+`SITE` → `https://huangguoai.com` → 源站 `escape-config` 公布的 `fallback_main_origin`
+→ `escape-config` 里 `fallback_wildcard_suffixes` 的每个通配后缀（随机子域，如 `https://<6位随机>.<suffix>`）。
+
+`escape-config` 由两个 CloudFront 入口每 5 分钟一个 slot 发布：
+`https://d2f1636icqru0f.cloudfront.net/escape-config/<slot>.json`、
+`https://d2prlw64zv3q3a.cloudfront.net/escape-config/<slot>.json`，
+`slot = floor(Date.now() / 300000)`，字段 `fallback_main_origin`、`fallback_wildcard_suffixes`。
+成功后 Worker 会记住最近可用的入口，后续播放优先复用它。
+
 ### 多 Worker 分流
 
 部署了 3 个功能完全相同的 Worker，前端按「轮询起点 + 失败自动切换」分散请求：

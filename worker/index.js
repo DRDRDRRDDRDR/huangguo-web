@@ -521,17 +521,17 @@ async function dxOpen(scope,base){
   const k=await Promise.all([mk('req','encrypt'),mk('res','decrypt')]);
   const lt=Math.floor(Date.now()/1000);
   const s={info,kid:hello.kid,sid:hello.sid,off:hello.server_time-lt,exp:lt+hello.expires_at-hello.server_time,seq:0,rk:k[0],sk:k[1]};
-  dxSessions[scope]=s;return s;
+  dxSessions[scope+'@'+base]=s;return s;
 }
 async function dxCall(scope,base,packet){
   const enc=new TextEncoder();
-  let s=dxSessions[scope];
+  let s=dxSessions[scope+'@'+base];
   if(!s||s.exp<=Math.floor(Date.now()/1000)+5)s=await dxOpen(scope,base);
   const seq=++s.seq,ts=Math.floor(Date.now()/1000)+s.off,iv=dxNonce(seq);
   const p=d=>({name:'AES-GCM',iv,additionalData:enc.encode([s.info,d,seq,ts].join('\n'))});
   const c=await crypto.subtle.encrypt(p('req'),s.rk,enc.encode(JSON.stringify({request:packet})));
   const rr=await fetch(base+DX_EP[scope],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({v:1,type:'call',kid:s.kid,sid:s.sid,seq,ts,ciphertext:dxB64u(new Uint8Array(c))})});
-  if(!rr.ok){delete dxSessions[scope];throw new Error('dx call '+rr.status);}
+  if(!rr.ok){delete dxSessions[scope+'@'+base];throw new Error('dx call '+rr.status);}
   const j=await rr.json();
   const plain=await crypto.subtle.decrypt(p('res'),s.sk,dxUb64u(j.ciphertext));
   const inner=JSON.parse(new TextDecoder().decode(plain));
@@ -541,13 +541,50 @@ function dxPacket(method,path,obj){
   const bytes=new TextEncoder().encode(obj===undefined?'':JSON.stringify(obj));
   return {method,path,body:dxB64(bytes),content_type:obj===undefined?'':'application/json',visitor_id:''};
 }
+// 源站对 Cloudflare Worker 出口的 /api/playback/* 做了 WAF 拦截（403 封禁页），
+// 主域握手被挡时依次换源站公布的备用入口：备用主域 + escape-config 的通配直连域名。
+// escape-config 由源站 CloudFront 入口每 5 分钟一个 slot 发布，内容是兜底域名清单。
+const DX_ESCAPE_CF=['https://d2f1636icqru0f.cloudfront.net','https://d2prlw64zv3q3a.cloudfront.net'];
+let dxEscapeCache={at:0,main:'',suffixes:[]};
+let dxLastBase='';
+function dxRandLabel(){const L='abcdefghijklmnopqrstuvwxyz',C='abcdefghijklmnopqrstuvwxyz0123456789';let s=L[Math.floor(Math.random()*26)];for(let i=0;i<5;i++)s+=C[Math.floor(Math.random()*36)];return s;}
+async function dxEscapeConfig(){
+  const now=Date.now();
+  if(dxEscapeCache.at&&now-dxEscapeCache.at<600000)return dxEscapeCache;
+  try{
+    const slot=Math.floor(now/300000);
+    for(const o of DX_ESCAPE_CF){
+      try{
+        const r=await fetch(o+'/escape-config/'+slot+'.json');
+        if(!r.ok)continue;
+        const j=await r.json();
+        const g=(j&&j.fallback_wildcard_suffixes)||{};
+        const list=[];
+        for(const k of Object.keys(g))for(const e of (g[k]||[]))if(e&&e.suffix&&list.indexOf(e.suffix)<0)list.push(e.suffix);
+        const main=(j&&j.fallback_main_origin)||'';
+        if(list.length||main){dxEscapeCache={at:now,main:main,suffixes:list};return dxEscapeCache;}
+      }catch(e){}
+    }
+  }catch(e){}
+  return dxEscapeCache;
+}
 async function playViaDx(id,ep){
-  const base=SITE;
-  const r=await dxCall('playback',base,dxPacket('POST','/api/videos/'+id+'/episodes/'+ep+'/playback',{}));
-  if(r.status!==200)return null;
-  const d=JSON.parse(r.body).data||{};
-  const st=d.streams||{};
-  return {url:st.main||st.preview||'',hevc:st.hevc||'',cdn:d.cdn||{},duration:0};
+  const cfg=await dxEscapeConfig();
+  const bases=[];
+  const push=(b)=>{b=String(b||'').replace(/\/+$/,'');if(b&&bases.indexOf(b)<0)bases.push(b);};
+  push(dxLastBase);push(SITE);push('https://huangguoai.com');push(cfg.main);
+  for(const s of cfg.suffixes)push('https://'+dxRandLabel()+'.'+s);
+  for(const base of bases){
+    try{
+      const r=await dxCall('playback',base,dxPacket('POST','/api/videos/'+id+'/episodes/'+ep+'/playback',{}));
+      if(r.status!==200)continue;
+      const d=JSON.parse(r.body).data||{};
+      const st=d.streams||{};
+      const url=st.main||st.preview||'';
+      if(url){dxLastBase=base;return {url:url,hevc:st.hevc||'',cdn:d.cdn||{},duration:0,base:base};}
+    }catch(e){}
+  }
+  return null;
 }
 
 async function play(page, ep) {

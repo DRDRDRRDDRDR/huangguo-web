@@ -123,8 +123,8 @@ function shapeResponse(path, raw) {
   if (p === '/' || p === '/categories') return raw;
   const d = raw && raw.data;
   if (!d) return raw;
-  // 详情：包成 list
-  if (/^\/detail\//.test(p)) return { list: [fromItem(d)], total: 1 };
+  // 详情：包成 list（带上 episodes，播放页选集要用）
+  if (/^\/detail\//.test(p)) return { list: [fromDetail(d)], total: 1 };
   // 分类 / 搜索 / 榜单：items -> list
   if (d.items) {
     const pg = d.pagination || {};
@@ -132,7 +132,7 @@ function shapeResponse(path, raw) {
     const _pages = pg.pages || (pg.total ? Math.ceil(pg.total / _size) : 1);
     return { list: d.items.map(fromItem), total: pg.total || 0, page: pg.page || 1, pagecount: _pages };
   }
-  if (d.id) return { list: [fromItem(d)], total: 1 };
+  if (d.id) return { list: [fromDetail(d)], total: 1 };
   return raw;
 }
 
@@ -189,6 +189,25 @@ function fromItem(it) {
     total_episodes: Number(it.total_episodes || 0),
     is_finished: !!it.is_finished
   };
+}
+
+// 详情：源站 data 自带 episodes（ep_num / duration / title），播放页选集依赖它，
+// 之前 shapeResponse 详情分支只用了 fromItem()，episodes 被丢掉 → 选集显示 0 集。
+function fromDetail(it) {
+  const o = fromItem(it);
+  const eps = Array.isArray(it.episodes) ? it.episodes : [];
+  o.vod_episode_count = Number(it.episode_count || eps.length || 0);
+  o.vod_finished = !!it.is_finished;
+  o.vod_tags = Array.isArray(it.tags) ? it.tags : [];
+  o.vod_year = String(it.created_at || '').slice(0, 4);
+  o.vod_author = (it.author && it.author.name) || '';
+  o.vod_hot = (it.counts && it.counts.hot) || it.hot || 0;
+  o.vod_created = it.created_at || '';
+  o.episodes = eps.map((e) => {
+    const n = String(e.ep_num);
+    return { ep: n, title: e.title || ('第' + n + '集'), duration: Number(e.duration) || 0 };
+  });
+  return o;
 }
 
 function cardHtml(x) {
