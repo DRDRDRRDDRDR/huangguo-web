@@ -50,7 +50,7 @@
 | GET | `/api/play?url={id或页面地址}&ep={集数}` | 播放解析（含入口轮换） |
 | GET | `/media?url` | 封面解密代理 |
 | GET | `/raw?url` | HLS 分片与播放列表代理（m3u8 里的 `EXT-X-KEY` URI 会被改写成 `/key?url=`），也用作源站 JSON 的兜底反代 |
-| GET | `/key?url` | HLS 密钥代理，只放行 `*.key` |
+| GET | `/key?url` | HLS 密钥代理，只放行 `*.key`；对 `tpN` 候选 host 做运行时探测并按结果缓存顺序（10 分钟），响应经 `caches.default` 按 URL 缓存 1 小时 |
 | GET | `/hls.js` | 播放器库代理 |
 
 当前前端只用到 `/api/play`、`/raw`、`/hls.js` 和兜底的 `/media`；其余 `/api/*` 是 Worker 自带的完整接口，供 `api.html` 和外部调试使用。
@@ -132,7 +132,7 @@ crypt.key status=200  ACAO=*  len=16
 | 对外域名 | `hg.drnotdq.top`（自定义域名） |
 | workers.dev 子域 | 账号级关闭（查脚本 subdomain 状态是 `enabled: false`） |
 | 绑定的 Secret / 环境变量 / 其他绑定 | 无（Cloudflare API 查 `huangguo-parser` 的 secrets 列表为空、settings 的 `bindings` 为空） |
-| 线上脚本最近更新时间 | 2027-01-02T12:29:28Z，`last_deployed_from: api` |
+| 线上脚本最近更新时间 | 2027-01-02T12:32:05Z，`last_deployed_from: api` |
 
 **仓库与线上同源**：`worker/index.js` 与线上 `huangguo-parser` 是同一份脚本（2027-01-02 同步），含整套反爬层（UA / Origin / 签名 / proof，见下文）与 `huangguoai.io` 站点常量；脚本**不读任何环境变量**（`grep 'env\.'` 0 命中），所有可调项都是顶部常量。原 `/dbg` 调试路由已删除，非 `/api` 的未知路径返回 404。从仓库 `npx wrangler deploy` 出来的 Worker 与线上行为一致，前提是先把 `HG_ALLOW_ORIGINS` 换成你自己的 Origin。
 

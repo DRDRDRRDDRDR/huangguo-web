@@ -278,20 +278,59 @@ async function proxyRaw(url,origin){
   const nobody=(r.status<200||r.status===204||r.status===205||r.status===304);
   return new Response(nobody?null:buf,{status:r.status,headers:Object.assign({},CORS,{'content-type':ct||'application/octet-stream','cache-control':r.ok?'public,max-age=3600':'no-store'})});
 }
-async function proxyKey(url){
+const KEY_HOSTS=['tp10','tp1','tp2','tp3'];
+const KEY_RANK_TTL=600000; // 10 分钟：探测结果短期缓存，过期重探
+const keyRank={}; // { '<后缀>': { order:['tp10',...], at:ms } }
+async function probeKeyHost(href){
+  try{
+    const r=await fetch(href,{headers:{'User-Agent':UA,'Referer':SITE+'/'}});
+    if(!r.ok)return false;
+    const b=new Uint8Array(await r.arrayBuffer());
+    return b.length>0;
+  }catch(e){return false;}
+}
+// 该后缀下「实测可用」的 tpN 候选 URL（按探测命中顺序）；缓存缺失或过期时并发探测一次。
+async function keyCandidates(suf,rel,cur){
+  const base=KEY_HOSTS.filter(function(p){return p!==cur;});
+  const mk=function(p){return 'https://'+p+'.'+suf+rel;};
+  let rank=keyRank[suf];
+  if(!rank||Date.now()-rank.at>KEY_RANK_TTL){
+    let hits=[];
+    try{
+      const rs=await Promise.all(base.map(function(p){return probeKeyHost(mk(p));}));
+      for(let i=0;i<base.length;i++)if(rs[i])hits.push(base[i]);
+    }catch(e){hits=[];}
+    rank={order:hits,at:Date.now()};
+    keyRank[suf]=rank;
+  }
+  const out=rank.order.map(mk);
+  // 兜底：探测未命中的 host 仍按原顺序追加，避免一次误判就把可用镜像排除
+  for(const p of base){const h=mk(p);if(out.indexOf(h)===-1)out.push(h);}
+  return out;
+}
+async function proxyKey(request,url){
   if(!/^https?:\/\//i.test(url||''))return new Response(null,{status:400,headers:CORS});
   let u=null;
   try{u=new URL(url);}catch(e){return new Response(null,{status:400,headers:CORS});}
   // 只代理密钥文件，避免变成任意 URL 开放代理
   const last=(u.pathname.split('/').pop()||'').toLowerCase();
   if(!last.endsWith('.key'))return new Response(null,{status:400,headers:CORS});
-  // 各 tpN 镜像的同名 crypt.key 字节一致（实测同一视频 16 字节完全相同）；
-  // Worker 出口对 tp1..8 一律 403、tp9/11/12 是 530，只有 tp10 能过，所以 tp10 优先、其余按序兜底。
+  // key 只有 16 B 且同一 URL 会被反复取（每集一次、重试多次）：按请求 URL 存 caches.default，命中直接返回。
+  let cache=null;
+  try{
+    cache=caches.default;
+    const hit=await cache.match(request);
+    if(hit)return hit;
+  }catch(e){cache=null;}
+  // 各 tpN 镜像的同名 crypt.key 字节一致（实测同一视频 16 字节完全相同）。
+  // Worker 出口对 tp1..8 曾一律 403、tp9/11/12 是 530，只有 tp10 能过 —— 但镜像可用性会变，
+  // 所以不再写死顺序：每个后缀做一次运行时探测（小 GET，并发），可用顺序缓存 KEY_RANK_TTL，
+  // 之后按缓存顺序取；缓存为空或探测全失败时按原顺序兜底。
   const labels=u.host.split('.');
   const cands=[];
   if(labels.length>2&&/^tp[0-9]+$/.test(labels[0])){
     const suf=labels.slice(1).join('.');
-    for(const p of ['tp10','tp1','tp2','tp3']){ if(p!==labels[0]) cands.push('https://'+p+'.'+suf+u.pathname+u.search); }
+    for(const href of await keyCandidates(suf,u.pathname+u.search,labels[0]))cands.push(href);
     cands.push(u.href);
   } else {
     cands.push(u.href);
@@ -302,7 +341,9 @@ async function proxyKey(url){
       if(!r.ok)continue;
       const b=new Uint8Array(await r.arrayBuffer());
       if(!b.length)continue;
-      return new Response(b,{headers:Object.assign({},CORS,{'content-type':'application/octet-stream','cache-control':'no-store'})});
+      const resp=new Response(b,{headers:Object.assign({},CORS,{'content-type':'application/octet-stream','cache-control':'public, max-age=3600','x-hg-key-src':new URL(href).host,'x-hg-key-at':String(Date.now())})});
+      if(cache){try{await cache.put(request,new Response(resp.clone().body,resp));}catch(e){}}
+      return resp;
     }catch(e){}
   }
   return new Response(null,{status:502,headers:CORS});
@@ -602,7 +643,7 @@ async function handle(request){
     if(url.pathname==='/hls.js')return hlsLib();
     if(url.pathname==='/media')return media(url.searchParams.get('url'));
     if(url.pathname==='/raw')return proxyRaw(url.searchParams.get('url'),origin);
-    if(url.pathname==='/key')return proxyKey(url.searchParams.get('url'));
+    if(url.pathname==='/key')return proxyKey(request,url.searchParams.get('url'));
     if(url.pathname.indexOf('/api')!==0){
       // 根路径保留探活横幅；其它未知路径（含已下线的 /dbg）一律 404，不再伪装成 API 根
       if(url.pathname==='/')return new Response('Huangguo Parser API',{headers:Object.assign({},CORS,{'content-type':'text/plain;charset=utf-8'})});
