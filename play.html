@@ -75,17 +75,18 @@
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
 <script src="https://hg.drnotdq.top/hls.js"></script>
-<script src="app.js?v=20270102b"></script>
+<script src="app.js?v=20270102c"></script>
 <script>
 const $=s=>document.querySelector(s);
 let hlsPlayer=null;
+let nativeErrHandler=null;
 let DATA={id:'',ep:'1',episodes:[],list:null};
 
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function qs(k,d){const v=new URLSearchParams(location.search).get(k);return v===null?d:v}
 function fmtDur(s){s=Math.round(Number(s)||0);if(!s)return '-';const m=Math.floor(s/60),r=s%60;return m?m+' 分 '+r+' 秒':r+' 秒';}
 
-function destroyPlayer(){if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlayer=null}}
+function destroyPlayer(){if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlayer=null}const v=$('#video');if(v&&nativeErrHandler){v.removeEventListener('error',nativeErrHandler);nativeErrHandler=null}}
 function setPlayerStatus(t,cls){const el=$('#player-status');el.textContent=t||'';el.className='player-status'+(cls?' '+cls:'')}
 function setWarn(html){$('#warn').innerHTML=html||''}
 
@@ -172,11 +173,24 @@ function playStream(direct, fallback, triedFallback){
   destroyPlayer();
   $('#player-loading').style.display='none';
   if(!window.Hls||!window.Hls.isSupported()){
-    if(video.canPlayType('application/vnd.apple.mpegurl')){
-      video.src=direct;setPlayerStatus('原生 HLS 播放');
-    }else{
+    if(!video.canPlayType('application/vnd.apple.mpegurl')){
       setPlayerStatus('当前浏览器不支持 HLS 播放','bad');
+      return;
     }
+    // iOS Safari 原生 HLS：同样先播 Worker 改写过的播放列表（key 已改成 /key，绕开 CDN 的 Origin 403）
+    video.src=direct;
+    setPlayerStatus('原生 HLS 播放');
+    // 原生播放器走 video error 事件回退到原始直连地址，只回退一次
+    nativeErrHandler=function(){
+      destroyPlayer();
+      if(!triedFallback&&fallback&&fallback!==direct){
+        setPlayerStatus('播放列表失败，改用直连地址重试…');
+        playStream(fallback,null,true);
+        return;
+      }
+      setPlayerStatus('播放失败：视频源无法加载','bad');
+    };
+    video.addEventListener('error',nativeErrHandler);
     return;
   }
   hlsPlayer=new window.Hls({lowLatencyMode:false});
@@ -223,7 +237,7 @@ async function loadEpisode(ep,push){
     const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
     if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
     setPlayerStatus(parts.join(' · '));
-    // 先播 Worker 改写过的播放列表（key 走 /key 绕开 CDN 的 Origin 403），失败再回退原始直连
+    // hls.js 与 iOS 原生 HLS 都先播 Worker 改写过的播放列表（key 走 /key 绕开 CDN 的 Origin 403），失败再回退原始直连
     playStream(d.proxy || d.url, d.proxy ? d.url : null, false);
   }catch(e){
     setPlayerStatus('播放地址解析失败，请换一集重试','bad');
