@@ -433,23 +433,44 @@ async function media(url) {
   if (p && t) return new Response(p, { headers: { ...CORS, 'content-type': t, 'cache-control': 'public,max-age=86400' } });
   return fallback();
 }
-async function proxyRaw(url, origin) {
+function rawProxyUrl(url, origin, authKey, authValue) {
+  const rawUrl = new URL(origin + '/raw');
+  rawUrl.searchParams.set('url', url);
+  if (authKey && authValue) {
+    rawUrl.searchParams.set('authKey', authKey);
+    rawUrl.searchParams.set('authValue', authValue);
+  }
+  return rawUrl.href;
+}
+
+async function proxyRaw(url, origin, authKey, authValue) {
   if (!/^https?:\/\//i.test(url || '')) return new Response(null, { status: 400, headers: CORS });
+  const allowedAuthKey = ['x-cdn-auth', 'x-cdn-app'].includes(String(authKey || '').toLowerCase())
+    ? String(authKey).toLowerCase()
+    : '';
+  const headers = { 'User-Agent': UA, 'Referer': SITE + '/' };
+  if (allowedAuthKey && authValue) headers[allowedAuthKey] = authValue;
   let r = null;
   try {
-    r = await fetch(url, { headers: { 'User-Agent': UA, 'Referer': SITE + '/' } });
+    r = await fetch(url, { headers });
   } catch (e) {
     return new Response(null, { status: 502, headers: CORS });
   }
   const ct = r.headers.get('content-type') || '';
   const buf = new Uint8Array(await r.arrayBuffer());
+  if (!r.ok) {
+    return new Response(buf, {
+      status: r.status,
+      headers: { ...CORS, 'content-type': ct || 'application/octet-stream', 'cache-control': 'no-store' }
+    });
+  }
   if (new TextDecoder().decode(buf.slice(0, 7)) === '#EXTM3U') {
     let base = null;
     try { base = new URL(url); } catch (e) { base = null; }
     const rw = (href) => {
       let t = href;
       try { t = new URL(href, base).href; } catch (e) {}
-      return origin + '/raw?url=' + encodeURIComponent(t);
+      return rawProxyUrl(t, origin, allowedAuthKey, authValue);
     };
     const text = new TextDecoder().decode(buf).split('\n').map((line) => {
       const t = line.trim();
@@ -642,7 +663,14 @@ async function handle(request) {
   try {
     if (url.pathname === '/hls.js') return hlsLib();
     if (url.pathname === '/media') return media(url.searchParams.get('url'));
-    if (url.pathname === '/raw') return proxyRaw(url.searchParams.get('url'), origin);
+    if (url.pathname === '/raw') {
+      return proxyRaw(
+        url.searchParams.get('url'),
+        origin,
+        url.searchParams.get('authKey'),
+        url.searchParams.get('authValue')
+      );
+    }
     if (url.pathname.indexOf('/api') !== 0) {
       return new Response('Huangguo Parser API', { headers: { ...CORS, 'content-type': 'text/plain;charset=utf-8' } });
     }
@@ -691,7 +719,20 @@ async function handle(request) {
                 probe = { duration: Math.round(sec * 10) / 10, segments: (t.match(/#EXTINF/g) || []).length };
               }
             } catch (e) {}
-            return json({ url: dx.url, proxy: origin + '/raw?url=' + encodeURIComponent(dx.url), preferDirect: true, id: idMatch, ep: epParam, hevc: dx.hevc || '', source: 'dx150', declaredDuration: probe ? probe.duration : 0, workerProbe: probe });
+            const authKey = dx.cdn && dx.cdn.authKey;
+            const authValue = dx.cdn && dx.cdn.authValue;
+            const needsAuthProxy = ['x-cdn-auth', 'x-cdn-app'].includes(String(authKey || '').toLowerCase()) && !!authValue;
+            return json({
+              url: dx.url,
+              proxy: rawProxyUrl(dx.url, origin, authKey, authValue),
+              preferDirect: !needsAuthProxy,
+              id: idMatch,
+              ep: epParam,
+              hevc: dx.hevc || '',
+              source: 'dx150',
+              declaredDuration: probe ? probe.duration : 0,
+              workerProbe: probe
+            });
           }
         } catch (e) {}
       }

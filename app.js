@@ -505,7 +505,14 @@ async function getPlay(id, ep) {
   if (!r.ok) throw Error('play HTTP ' + r.status);
   const d = await r.json();
   if (!d || !d.url) throw Error('无播放地址');
-  return { url: d.url, proxy: d.proxy || '', hevc: d.hevc || '', source: d.source || 'worker', declaredDuration: d.declaredDuration || 0 };
+  return {
+    url: d.url,
+    proxy: d.proxy || '',
+    preferDirect: d.preferDirect !== false,
+    hevc: d.hevc || '',
+    source: d.source || 'worker',
+    declaredDuration: d.declaredDuration || 0
+  };
 }
 
 // 页面就绪即开始监听新卡片并解封面

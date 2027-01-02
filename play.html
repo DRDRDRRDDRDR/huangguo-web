@@ -223,8 +223,12 @@ async function loadEpisode(ep,push){
     const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
     if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
     setPlayerStatus(parts.join(' · '));
-    // 先播 Worker 改写过的播放列表（key 走 /key 绕开 CDN 的 Origin 403），失败再回退原始直连
-    playStream(d.proxy || d.url, d.proxy ? d.url : null, false);
+    // 需要 CDN 鉴权头时优先走 Worker /raw；普通源则优先直连并保留 /raw 兜底。
+    if(d.preferDirect && d.url){
+      playStream(d.url, d.proxy || null, false);
+    }else{
+      playStream(d.proxy || d.url, d.url && d.url!==d.proxy ? d.url : null, false);
+    }
   }catch(e){
     setPlayerStatus('播放地址解析失败，请换一集重试','bad');
     $('#player-loading').textContent='解析失败';
