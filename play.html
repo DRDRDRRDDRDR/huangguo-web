@@ -75,7 +75,7 @@
 <footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
 <script src="https://hg.drnotdq.top/hls.js"></script>
-<script src="app.js?v=20270102a"></script>
+<script src="app.js?v=20270102b"></script>
 <script>
 const $=s=>document.querySelector(s);
 let hlsPlayer=null;
@@ -89,10 +89,6 @@ function destroyPlayer(){if(hlsPlayer){try{hlsPlayer.destroy()}catch(e){}hlsPlay
 function setPlayerStatus(t,cls){const el=$('#player-status');el.textContent=t||'';el.className='player-status'+(cls?' '+cls:'')}
 function setWarn(html){$('#warn').innerHTML=html||''}
 
-// 播放：**优先直连原始 m3u8**。
-// 原因：CDN 按请求出口 IP 下发不同播放列表 —— 浏览器出口=用户真实 IP，能拿到完整片源；
-// 若走 Cloudflare Worker 代理，出口是数据中心 IP，只会拿到约 54 秒的预览片段。
-// 因此 direct 是首选，fallback（Worker /raw 代理）仅在直连失败时兜底。
 // ===== 自定义播放控制条 =====
 // 不依赖原生 controls：各浏览器把控制栏裁掉或在高 z-index 层下方时，原生控件会消失。
 function fmtTime(s){
@@ -193,9 +189,9 @@ function playStream(direct, fallback, triedFallback){
   });
   hlsPlayer.on(window.Hls.Events.ERROR,function(_e,data){
     if(!data||!data.fatal)return;
-    // 直连失败（CORS/签名/网络）→ 自动回退到 Worker 代理，只回退一次
+    // 改写版播放列表失败 → 回退到原始直连地址，只回退一次
     if(!triedFallback&&fallback&&fallback!==direct){
-      setPlayerStatus('直连失败，改用代理重试…');
+      setPlayerStatus('播放列表失败，改用直连地址重试…');
       destroyPlayer();
       playStream(fallback,null,true);
       return;
@@ -227,7 +223,8 @@ async function loadEpisode(ep,push){
     const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
     if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
     setPlayerStatus(parts.join(' · '));
-    playStream(d.url, d.proxy || null, false);
+    // 先播 Worker 改写过的播放列表（key 走 /key 绕开 CDN 的 Origin 403），失败再回退原始直连
+    playStream(d.proxy || d.url, d.proxy ? d.url : null, false);
   }catch(e){
     setPlayerStatus('播放地址解析失败，请换一集重试','bad');
     $('#player-loading').textContent='解析失败';
