@@ -49,7 +49,8 @@
 | GET | `/api/detail/{id}` | 详情 + 剧集列表 |
 | GET | `/api/play?url={id或页面地址}&ep={集数}` | 播放解析（含入口轮换） |
 | GET | `/media?url` | 封面解密代理 |
-| GET | `/raw?url` | HLS 分片与密钥代理，也用作源站 JSON 的兜底反代 |
+| GET | `/raw?url` | HLS 分片与播放列表代理（m3u8 里的 `EXT-X-KEY` URI 会被改写成 `/key?url=`），也用作源站 JSON 的兜底反代 |
+| GET | `/key?url` | HLS 密钥代理，只放行 `*.key` |
 | GET | `/hls.js` | 播放器库代理 |
 
 当前前端只用到 `/api/play`、`/raw`、`/hls.js` 和兜底的 `/media`；其余 `/api/*` 是 Worker 自带的完整接口，供 `api.html` 和外部调试使用。
@@ -79,7 +80,7 @@
 ### 源站
 
 - 主用 `https://huangguoai.io`。`huangguoai.com` 自 2026-11-11 起不可达（DNS 被污染到 Facebook 网段，直连与 DoH 均超时）。
-- **注意**：仓库里的 `worker/index.js` 第 16 行 `SITE` 还写着 `https://huangguoai.com`；线上 Worker 用的是 `https://huangguoai.io`，并额外定义了 `SITE_FALLBACKS = ['https://huangguoai.io','https://huangguoai.com']`。自建前先按部署步骤改掉，否则 Worker 侧接口全部打到死域名。
+- 仓库里的 `worker/index.js` 与线上 `huangguo-parser` 是同一份脚本：第 3 行 `SITE` 是 `https://huangguoai.io`，并定义了 `SITE_FALLBACKS = ['https://huangguoai.io','https://huangguoai.com']`（主域失败时轮换）。
 - 封面 CDN 从 `pic.wirqed.cn` 换成了 `pic.drleao.cn`，AES-CBC 解密逻辑不变。
 
 ### 接口加密：dx150-edge-v1
@@ -131,9 +132,9 @@ crypt.key status=200  ACAO=*  len=16
 | 对外域名 | `hg.drnotdq.top`（自定义域名） |
 | workers.dev 子域 | 账号级关闭（查脚本 subdomain 状态是 `enabled: false`） |
 | 绑定的 Secret / 环境变量 / 其他绑定 | 无（Cloudflare API 查 `huangguo-parser` 的 secrets 列表为空、settings 的 `bindings` 为空） |
-| 线上脚本最近更新时间 | 2027-01-01T23:27:10Z，`last_deployed_from: api` |
+| 线上脚本最近更新时间 | 2027-01-02T12:29:28Z，`last_deployed_from: api` |
 
-**已知差异**：线上 `huangguo-parser` 跑的脚本比仓库 `worker/index.js` 新，多出整套反爬层（UA / Origin / 签名 / proof，见下文）、`/dbg` 调试路由和 `huangguoai.io` 站点常量；仓库里这份目前**不读任何环境变量**（`grep 'env\.'` 0 命中），也没有任何 403 分支。从仓库直接 `npx wrangler deploy` 出来的 Worker 不会拦截脚本 UA、不校验 Origin 和签名。
+**仓库与线上同源**：`worker/index.js` 与线上 `huangguo-parser` 是同一份脚本（2027-01-02 同步），含整套反爬层（UA / Origin / 签名 / proof，见下文）与 `huangguoai.io` 站点常量；脚本**不读任何环境变量**（`grep 'env\.'` 0 命中），所有可调项都是顶部常量。原 `/dbg` 调试路由已删除，非 `/api` 的未知路径返回 404。从仓库 `npx wrangler deploy` 出来的 Worker 与线上行为一致，前提是先把 `HG_ALLOW_ORIGINS` 换成你自己的 Origin。
 
 ### 1. 前置条件
 
@@ -162,7 +163,7 @@ workers_dev = true
 
 `name` 决定 Cloudflare 上的脚本名；想换名字就改这里。`workers_dev = true` 只有在账号开启 workers.dev 子域时才会给 `*.workers.dev` 地址，线上账号这个开关是关的，所以对外用的是自定义域名。
 
-**部署前必改**：把 `worker/index.js` 第 16 行的 `SITE` 从 `https://huangguoai.com` 改成 `https://huangguoai.io`。不改的话列表、详情、旧版播放解析都会打在已下线的域名上。
+**部署前必改**：`worker/index.js` 第 3 行的 `SITE` 已经是 `https://huangguoai.io`（源站现址）。自建时必须把第 463 行的 `HG_ALLOW_ORIGINS` 换成你自己的页面 Origin，否则业务接口一律 403 `reason=origin`。
 
 ### 3. Worker 的配置项
 
@@ -170,12 +171,12 @@ workers_dev = true
 
 | 名称 | 线上值 / 示例 | 含义与注意 |
 |---|---|---|
-| `SITE` | `https://huangguoai.io`（仓库里仍是 `https://huangguoai.com`） | 源站 origin。Worker 的抓取、`Referer`、`abs()` 都基于它。 |
-| `SITE_FALLBACKS` | `['https://huangguoai.io','https://huangguoai.com']` | 仅线上脚本有；主域失败时的备选域名。 |
+| `SITE` | `https://huangguoai.io` | 源站 origin。Worker 的抓取、`Referer`、`abs()` 都基于它。 |
+| `SITE_FALLBACKS` | `['https://huangguoai.io','https://huangguoai.com']` | 主域失败时的备选域名。 |
 | `HG_SIG_SECRET` | 与 `app.js` 第 60 行同值（本来就在前端公开） | 时间窗口 HMAC 的密钥。签名内容 `${win}\n${pathname}${search}`，`win = floor(unix秒 / 300)`；请求头 `X-HG-Ts = win*300`、`X-HG-Sig = hex(HMAC-SHA256)`；时间窗口前后各容忍 1 个 300 秒窗口。改这个值必须同步改 `app.js`。它是防不执行 JS 的脚本门的公开密钥，不是机密。 |
 | `HG_ALLOW_ORIGINS` | `['https://drdrdrrddrdr.github.io']` | 站点 Origin 白名单。元素必须是 `scheme://host`，**不带路径、不带尾斜杠**。请求带了 `Origin` 时必须与某一项完全相等；没带 `Origin` 时要求 `Referer` 以某一项开头。它要写你**实际访问页面的 Origin**：官方 Pages 的 Origin 是 `https://drdrdrrddrdr.github.io`（host 是 `drdrdrrddrdr`）。写成 `https://drdrddrrddrdr.github.io`（少一个 d）或带上 `/huangguo-web/` 路径，都会让所有业务请求 403 `reason=origin`。 |
 | `HG_FREELOAD_UA` | `/HGhub\|HPP-dev\|Dart\//i` | UA 命中就 403 `reason=ua`，用来封已知的蹭接口客户端。 |
-| `HG_PROOF_SECRET` | 仅线上脚本内有，值不写进文档 | 无感 proof 票据的 HMAC 密钥，跟 `HG_SIG_SECRET` 不是同一个。不要公开值。 |
+| `HG_PROOF_SECRET` | 脚本内有，值不写进文档 | 无感 proof 票据的 HMAC 密钥，跟 `HG_SIG_SECRET` 不是同一个。不要公开值。 |
 | `PROOF_TTL` | `1800`（秒） | proof 有效期 30 分钟。 |
 | `IMG_KEY` / `IMG_IV` | `f5d965df75336270` / `97b60394abc2fbe1` | 封面 AES-CBC 的密钥与 IV，必须与 `app.js` 的 `IMG_KEY` / `IMG_IV` 同值。 |
 | `DX_ESCAPE_CF` | `['https://d2f1636icqru0f.cloudfront.net','https://d2prlw64zv3q3a.cloudfront.net']` | 取 escape-config 的两个 CloudFront 入口。 |
@@ -203,7 +204,7 @@ Cloudflare Dashboard → Workers & Pages → `huangguo-parser` → Settings → 
 
 - `curl https://<你的worker>/api/` 返回 200 和分类枚举（这是免防护路径，curl 也能过）。
 - 浏览器打开站点进播放页，DevTools → Network 里 `/api/play?...` 是 200，响应 `source` 为 `dx150`，`url` 带 `via=dx150`。
-- 若你的 Worker 带反爬层（即线上版那份）：直接拿 curl 打 `/api/play` 会得到 403 `{"error":"forbidden","reason":"ua"}`，这是预期行为，不是部署失败；用浏览器 UA、但带错 Origin 打业务接口，应得到 403 `{"error":"forbidden","reason":"origin"}`，说明 `HG_ALLOW_ORIGINS` 生效了。仓库版 `worker/index.js` 没有这两道检查，curl 也会直接 200。
+- 若你的 Worker 带反爬层：直接拿 curl 打 `/api/play` 会得到 403 `{"error":"forbidden","reason":"ua"}`，这是预期行为，不是部署失败；用浏览器 UA、但带错 Origin 打业务接口，应得到 403 `{"error":"forbidden","reason":"origin"}`，说明 `HG_ALLOW_ORIGINS` 生效了。仓库版 `worker/index.js` 与线上同一份，同样有这两道检查。
 
 ## 403 原因与反爬层（线上 Worker）
 
@@ -265,7 +266,7 @@ Cloudflare Dashboard → Workers & Pages → `huangguo-parser` → Settings → 
 
 **改了 `app.js` 线上没生效，或用户仍报 403 `sig:missing`。** 没 bump `?v=`，浏览器或 Pages CDN 还在发旧文件，见部署第 5 步第 3 条。
 
-**自己部署的 Worker `/api/detail` 返回空。** 仓库的 `SITE` 还指向 `https://huangguoai.com`（2026-11-11 起不可达），改成 `https://huangguoai.io`。
+**自己部署的 Worker `/api/detail` 返回空。** 先确认 `SITE` 是活着的域名（现在是 `https://huangguoai.io`）；被改回 `https://huangguoai.com`（2026-11-11 起不可达）就会全空。
 
 ## 本地预览
 
@@ -282,7 +283,7 @@ python -m http.server 8080
 自己用请务必：
 
 1. 自己注册一个 Cloudflare 账号；
-2. 把 `worker/index.js` + `wrangler.toml` 部署成你自己的 Worker（`npx wrangler deploy`，部署前把 `SITE` 改成 `https://huangguoai.io`）；
+2. 把 `worker/index.js` + `wrangler.toml` 部署成你自己的 Worker（`npx wrangler deploy`；`SITE` 已是 `https://huangguoai.io`，记得把 `HG_ALLOW_ORIGINS` 换成你的 Origin）；
 3. 给这个 Worker 挂你自己的自定义域名（Workers & Pages → 你的 Worker → Settings → Domains & Routes → Add Custom Domain）；
 4. 把 `app.js` 第 11 行的 `WORKER`、`play.html` 第 77 行的 hls.js 地址、`api.html` 第 66 行的 `WK` 改成你自己的域名，再部署前端；
 5. 如果 Worker 用了 `HG_ALLOW_ORIGINS` 白名单，把你的站点 Origin 写进去。
